@@ -1,0 +1,43 @@
+
+{
+  "project": {
+    "name": "ApexF1 Data",
+    "version": "1.0.0",
+    "description": "An independent Formula 1 data platform"
+  },
+  "settings": {
+    "default_year": 2026,
+    "timezone": "UTC",
+    "data_format": "json"
+  },
+  "sources": {
+    "openf1": {
+      "enabled": true,
+      "base_url": "https://api.openf1.org/v1"
+    },
+    "jolpica": {
+      "enabled": true,
+      "base_url": "https://api.jolpi.ca/ergast/f1"
+    },
+    "fastf1": {
+      "enabled": true
+    }
+  },
+  "features": {
+    "drivers": true,
+    "teams": true,
+    "circuits": true,
+    "calendar": true,
+    "standings": true,
+    "results": true,
+    "qualifying": true,
+    "laps": true,
+    "telemetry": true,
+    "positions": true,
+    "intervals": true,
+    "weather": true,
+    "pitstops": true,
+    "race_control": true,
+    "team_radio": true
+  }
+}
