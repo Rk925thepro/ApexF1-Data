@@ -1,9 +1,13 @@
 
 """
-ApexF1 Data - Master Collector
-Collects F1 data from OpenF1 and Jolpica into one JSON file.
+ApexF1 Data v2.0
+Incremental OpenF1 collector.
 
-Python standard library only. No pip installs required.
+- Finds the latest completed Grand Prix.
+- Collects only sessions belonging to that GP.
+- Skips successfully collected endpoints.
+- Saves after every endpoint.
+- Preserves historical data.
 """
 
 import json
@@ -12,6 +16,7 @@ import time
 import urllib.parse
 import urllib.request
 import urllib.error
+
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,35 +28,164 @@ from pathlib import Path
 YEAR = int(os.getenv("APEXF1_YEAR", "2026"))
 
 OPENF1_BASE = "https://api.openf1.org/v1"
-JOLPICA_BASE = "https://api.jolpi.ca/ergast/f1"
 
 OUTPUT_FILE = Path("data/ApexF1.json")
 
-# Set this to a driver number to collect telemetry and location.
-# Example: APEXF1_TELEMETRY_DRIVER=4
+REQUEST_DELAY = 0.4
+REQUEST_TIMEOUT = 45
+
 TELEMETRY_DRIVER = os.getenv("APEXF1_TELEMETRY_DRIVER")
 
-# 0 means collect every session returned by OpenF1.
-# Use a smaller number for testing.
-MAX_SESSIONS = int(os.getenv("APEXF1_MAX_SESSIONS", "0"))
 
-REQUEST_DELAY = 0.15
-JOLPICA_PAGE_SIZE = 100
+# Each output category maps to its OpenF1 endpoint.
+ENDPOINTS = {
+    "drivers": "drivers",
+    "laps": "laps",
+    "stints": "stints",
+    "pitstops": "pit",
+    "weather": "weather",
+    "positions": "position",
+    "intervals": "intervals",
+    "starting_grid": "starting_grid",
+    "race_control": "race_control",
+    "team_radio": "team_radio",
+    "overtakes": "overtakes",
+}
+
+
+TELEMETRY_ENDPOINTS = {
+    "telemetry": "car_data",
+    "location": "location",
+}
 
 
 # ============================================================
-# HTTP HELPERS
+# GENERAL HELPERS
+# ============================================================
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def parse_date(value):
+    if not value:
+        return None
+
+    try:
+        return datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
+    except (ValueError, TypeError):
+        return None
+
+
+def load_data():
+    """Load existing data instead of replacing it."""
+
+    if OUTPUT_FILE.exists():
+        try:
+            with OUTPUT_FILE.open(
+                "r",
+                encoding="utf-8"
+            ) as file:
+                data = json.load(file)
+
+            print("Loaded existing ApexF1 dataset.")
+
+        except (json.JSONDecodeError, OSError) as error:
+            raise RuntimeError(
+                f"Existing dataset could not be loaded: {error}"
+            )
+
+    else:
+        print("Creating new ApexF1 dataset.")
+
+        data = {}
+
+    # Ensure all expected categories exist.
+    defaults = {
+        "drivers": [],
+        "teams": [],
+        "circuits": [],
+        "calendar": [],
+        "standings": {
+            "drivers": [],
+            "constructors": []
+        },
+        "results": [],
+        "qualifying": [],
+        "sprints": [],
+        "laps": [],
+        "stints": [],
+        "pitstops": [],
+        "weather": [],
+        "positions": [],
+        "intervals": [],
+        "starting_grid": [],
+        "telemetry": [],
+        "location": [],
+        "race_control": [],
+        "team_radio": [],
+        "overtakes": [],
+        "collection_errors": [],
+    }
+
+    for key, value in defaults.items():
+        if key not in data:
+            data[key] = value
+
+    if not isinstance(data.get("metadata"), dict):
+        data["metadata"] = {}
+
+    if not isinstance(data.get("collection_state"), dict):
+        data["collection_state"] = {}
+
+    if not isinstance(data["collection_state"].get("sessions"), dict):
+        data["collection_state"]["sessions"] = {}
+
+    return data
+
+
+def save_data(data):
+    """Safely write the dataset using an atomic replacement."""
+
+    OUTPUT_FILE.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    data["metadata"]["generated_at"] = now().isoformat()
+
+    temporary_file = OUTPUT_FILE.with_suffix(".tmp")
+
+    with temporary_file.open(
+        "w",
+        encoding="utf-8"
+    ) as file:
+
+        json.dump(
+            data,
+            file,
+            indent=2,
+            ensure_ascii=False
+        )
+
+    temporary_file.replace(OUTPUT_FILE)
+
+
+# ============================================================
+# API REQUESTS
 # ============================================================
 
 def get_json(url, retries=3):
-    """Download JSON from an API with basic retry handling."""
 
     headers = {
-        "User-Agent": "ApexF1-Data/1.0",
+        "User-Agent": "ApexF1-Data/2.0",
         "Accept": "application/json"
     }
 
     for attempt in range(retries):
+
         try:
             request = urllib.request.Request(
                 url,
@@ -60,18 +194,34 @@ def get_json(url, retries=3):
 
             with urllib.request.urlopen(
                 request,
-                timeout=45
+                timeout=REQUEST_TIMEOUT
             ) as response:
-                return json.loads(response.read().decode("utf-8"))
+
+                return json.loads(
+                    response.read().decode("utf-8")
+                )
+
+        except urllib.error.HTTPError as error:
+
+            print(
+                f"HTTP error {error.code}: {url}"
+            )
+
+            if error.code == 429:
+                wait = 10 * (attempt + 1)
+            else:
+                wait = 2 ** attempt
+
+            if attempt < retries - 1:
+                time.sleep(wait)
 
         except (
-            urllib.error.HTTPError,
             urllib.error.URLError,
             TimeoutError,
             json.JSONDecodeError
         ) as error:
 
-            print(f"Request failed ({attempt + 1}/{retries}): {error}")
+            print(f"Request failed: {error}")
 
             if attempt < retries - 1:
                 time.sleep(2 ** attempt)
@@ -80,7 +230,6 @@ def get_json(url, retries=3):
 
 
 def openf1(endpoint, params=None):
-    """Request data from OpenF1."""
 
     params = params or {}
 
@@ -95,486 +244,416 @@ def openf1(endpoint, params=None):
 
     result = get_json(url)
 
-    if result is None:
-        print(f"  Could not retrieve OpenF1: {endpoint}")
-        return []
-
     if not isinstance(result, list):
-        return []
+        return None
 
     return result
 
 
-def jolpica(endpoint):
-    """Download every page of a Jolpica endpoint."""
-
-    all_items = []
-    offset = 0
-
-    while True:
-        params = {
-            "limit": JOLPICA_PAGE_SIZE,
-            "offset": offset
-        }
-
-        query = urllib.parse.urlencode(params)
-
-        url = (
-            f"{JOLPICA_BASE}/{endpoint}"
-            f"?{query}"
-        )
-
-        time.sleep(REQUEST_DELAY)
-
-        payload = get_json(url)
-
-        if not payload:
-            break
-
-        mrdata = payload.get("MRData", {})
-
-        # Find the table containing the requested information.
-        table = None
-
-        for key, value in mrdata.items():
-            if key.endswith("Table") and isinstance(value, dict):
-                table = value
-                break
-
-        if table is None:
-            break
-
-        # Find the list inside that table.
-        items = None
-
-        for value in table.values():
-            if isinstance(value, list):
-                items = value
-                break
-
-        if not items:
-            break
-
-        all_items.extend(items)
-
-        total = int(mrdata.get("total", len(all_items)))
-
-        print(
-            f"  Jolpica {endpoint}: "
-            f"{len(all_items)}/{total}"
-        )
-
-        offset += len(items)
-
-        if offset >= total:
-            break
-
-        if len(items) == 0:
-            break
-
-    return all_items
-
-
 # ============================================================
-# DATA HELPERS
+# DATA MERGING
 # ============================================================
 
-def unique_records(records, key_fields):
-    """Remove duplicate records using selected fields."""
+def record_key(record, category):
+    """Create stable keys to avoid duplicate records."""
 
-    unique = {}
-    
-    for record in records:
-        key = tuple(record.get(field) for field in key_fields)
+    if category == "drivers":
+        return (
+            str(record.get("session_key")),
+            str(record.get("driver_number"))
+        )
 
-        if key not in unique:
-            unique[key] = record
+    return json.dumps(
+        record,
+        sort_keys=True,
+        ensure_ascii=False
+    )
 
-    return list(unique.values())
 
+def merge_records(existing, new_records, category):
 
-def collect_openf1_endpoint(endpoint, sessions):
-    """Collect one OpenF1 endpoint across all sessions."""
+    if not isinstance(existing, list):
+        existing = []
 
-    collected = []
+    records = {}
 
-    for index, session in enumerate(sessions, start=1):
-        session_key = session.get("session_key")
+    for record in existing + new_records:
 
-        if session_key is None:
+        if not isinstance(record, dict):
             continue
 
-        print(
-            f"  {endpoint}: session "
-            f"{index}/{len(sessions)}"
+        key = record_key(record, category)
+        records[key] = record
+
+    return list(records.values())
+
+
+# ============================================================
+# GRAND PRIX DETECTION
+# ============================================================
+
+def get_latest_completed_gp(sessions):
+
+    current_time = now()
+
+    completed_races = []
+
+    for session in sessions:
+
+        if session.get("session_name") != "Race":
+            continue
+
+        end_time = parse_date(
+            session.get("date_end")
         )
+
+        if end_time and end_time <= current_time:
+            completed_races.append(session)
+
+    if not completed_races:
+        return None, []
+
+    # Find the most recently completed race.
+    latest_race = max(
+        completed_races,
+        key=lambda item: parse_date(item["date_end"])
+    )
+
+    meeting_key = latest_race.get("meeting_key")
+
+    if meeting_key is None:
+        return None, []
+
+    # Include every session from that same Grand Prix.
+    gp_sessions = [
+        session
+        for session in sessions
+        if session.get("meeting_key") == meeting_key
+    ]
+
+    gp_sessions.sort(
+        key=lambda item: item.get("date_start", "")
+    )
+
+    return latest_race, gp_sessions
+
+
+# ============================================================
+# SESSION COLLECTION
+# ============================================================
+
+def get_session_state(data, session_key):
+
+    sessions = data["collection_state"]["sessions"]
+
+    if session_key not in sessions:
+        sessions[session_key] = {
+            "endpoints": {},
+            "complete": False,
+        }
+
+    return sessions[session_key]
+
+
+def collect_endpoint(
+    data,
+    session,
+    output_category,
+    api_endpoint
+):
+
+    session_key = str(session["session_key"])
+
+    state = get_session_state(
+        data,
+        session_key
+    )
+
+    # Skip successful previous collections.
+    if state["endpoints"].get(output_category) is True:
+
+        print(f"    Skipping {output_category}: already collected.")
+        return True
+
+    print(f"    Collecting {output_category}...")
+
+    records = openf1(
+        api_endpoint,
+        {"session_key": session["session_key"]}
+    )
+
+    if records is None:
+
+        message = (
+            f"{output_category} failed for "
+            f"session {session_key}"
+        )
+
+        print("    ERROR:", message)
+
+        data["collection_errors"].append({
+            "session_key": session_key,
+            "category": output_category,
+            "message": message,
+            "timestamp": now().isoformat(),
+        })
+
+        save_data(data)
+
+        return False
+
+    data[output_category] = merge_records(
+        data[output_category],
+        records,
+        output_category
+    )
+
+    # Only mark successful responses as collected.
+    state["endpoints"][output_category] = True
+    state["last_updated"] = now().isoformat()
+
+    save_data(data)
+
+    print(f"    Saved {len(records)} records.")
+
+    return True
+
+
+def collect_telemetry(data, session):
+
+    if not TELEMETRY_DRIVER:
+        return
+
+    session_key = str(session["session_key"])
+
+    for category, endpoint in TELEMETRY_ENDPOINTS.items():
+
+        state = get_session_state(
+            data,
+            session_key
+        )
+
+        if state["endpoints"].get(category) is True:
+            continue
+
+        print(f"    Collecting {category}...")
 
         records = openf1(
             endpoint,
-            {"session_key": session_key}
+            {
+                "session_key": session["session_key"],
+                "driver_number": TELEMETRY_DRIVER
+            }
         )
 
-        collected.extend(records)
+        if records is None:
+            print(f"    Failed to collect {category}.")
+            continue
 
-    return collected
+        data[category] = merge_records(
+            data[category],
+            records,
+            category
+        )
+
+        state["endpoints"][category] = True
+
+        save_data(data)
 
 
-def derive_teams(drivers):
-    """Build a team list from driver records."""
+# ============================================================
+# DERIVED DATA
+# ============================================================
+
+def update_derived_data(data, sessions):
+
+    drivers = data["drivers"]
 
     teams = {}
 
     for driver in drivers:
+
         name = driver.get("team_name")
 
-        if not name:
-            continue
+        if name:
+            teams[name] = {
+                "team_name": name,
+                "team_colour": driver.get("team_colour")
+            }
 
-        teams[name] = {
-            "team_name": name,
-            "team_colour": driver.get("team_colour")
-        }
-
-    return list(teams.values())
-
-
-def derive_circuits(sessions):
-    """Build a circuit list from session metadata."""
+    data["teams"] = list(teams.values())
 
     circuits = {}
 
     for session in sessions:
+
         name = session.get("circuit_short_name")
 
-        if not name:
-            continue
+        if name:
+            circuits[name] = {
+                "circuit_short_name": name,
+                "country_name": session.get("country_name"),
+                "country_code": session.get("country_code"),
+                "location": session.get("location"),
+                "circuit_type": session.get("circuit_type")
+            }
 
-        circuits[name] = {
-            "circuit_short_name": name,
-            "country_name": session.get("country_name"),
-            "country_code": session.get("country_code"),
-            "location": session.get("location"),
-            "circuit_type": session.get("circuit_type")
-        }
-
-    return list(circuits.values())
+    data["circuits"] = list(circuits.values())
 
 
 # ============================================================
-# MAIN COLLECTION
+# MAIN
 # ============================================================
 
 def main():
 
     print("=" * 55)
-    print("             APEXF1 DATA COLLECTOR")
+    print("          APEXF1 DATA v2.0")
+    print("        INCREMENTAL COLLECTOR")
     print("=" * 55)
 
-    print(f"Season: {YEAR}")
-    print("Starting collection...\n")
+    data = load_data()
 
-    OUTPUT_FILE.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    data["metadata"].update({
+        "project": "ApexF1 Data",
+        "version": "2.0.0",
+        "season": YEAR,
+        "sources": ["OpenF1", "Jolpica"]
+    })
 
-    data = {
-        "metadata": {
-            "project": "ApexF1 Data",
-            "version": "1.0.0",
-            "season": YEAR,
-            "generated_at": datetime.now(
-                timezone.utc
-            ).isoformat(),
-            "sources": [
-                "OpenF1",
-                "Jolpica"
-            ]
-        },
-
-        "drivers": [],
-        "teams": [],
-        "circuits": [],
-        "calendar": [],
-
-        "standings": {
-            "drivers": [],
-            "constructors": []
-        },
-
-        "results": [],
-        "qualifying": [],
-        "sprints": [],
-
-        "laps": [],
-        "stints": [],
-        "pitstops": [],
-        "weather": [],
-        "positions": [],
-        "intervals": [],
-        "starting_grid": [],
-
-        "telemetry": [],
-        "location": [],
-
-        "race_control": [],
-        "team_radio": [],
-        "overtakes": [],
-
-        "collection_errors": []
-    }
-
-    # --------------------------------------------------------
-    # 1. GET THE SEASON CALENDAR
-    # --------------------------------------------------------
-
-    print("\n[1/6] Downloading season sessions...")
+    print("\nChecking season calendar...")
 
     sessions = openf1(
         "sessions",
         {"year": YEAR}
     )
 
-    if MAX_SESSIONS > 0:
-        sessions = sessions[:MAX_SESSIONS]
+    if sessions is None:
+        raise RuntimeError(
+            "Could not retrieve the season calendar."
+        )
 
     data["calendar"] = sessions
 
-    print(f"Found {len(sessions)} sessions.")
+    print(f"Found {len(sessions)} season sessions.")
 
-    if not sessions:
-        print(
-            "No sessions returned. "
-            "Check the season or API availability."
-        )
-
-    # --------------------------------------------------------
-    # 2. DRIVER INFORMATION
-    # --------------------------------------------------------
-
-    print("\n[2/6] Collecting drivers...")
-
-    drivers = collect_openf1_endpoint(
-        "drivers",
+    latest_race, gp_sessions = get_latest_completed_gp(
         sessions
     )
 
-    data["drivers"] = unique_records(
-        drivers,
-        ["session_key", "driver_number"]
+    if not latest_race:
+
+        print(
+            "\nNo completed Grand Prix found."
+        )
+
+        save_data(data)
+        return
+
+    meeting_name = latest_race.get(
+        "meeting_name",
+        "Unknown Grand Prix"
     )
 
-    data["teams"] = derive_teams(drivers)
+    print("\nLatest completed Grand Prix:")
+    print(f"  {meeting_name}")
 
-    data["circuits"] = derive_circuits(sessions)
+    print(f"  Sessions: {len(gp_sessions)}")
 
-    print(f"Drivers: {len(data['drivers'])}")
-    print(f"Teams: {len(data['teams'])}")
-    print(f"Circuits: {len(data['circuits'])}")
-
-    # --------------------------------------------------------
-    # 3. JOLPICA CHAMPIONSHIP DATA
-    # --------------------------------------------------------
-
-    print("\n[3/6] Collecting championship information...")
-
-    jolpica_categories = {
-        "standings_drivers":
-            f"{YEAR}/driverstandings.json",
-
-        "standings_constructors":
-            f"{YEAR}/constructorstandings.json",
-
-        "results":
-            f"{YEAR}/results.json",
-
-        "qualifying":
-            f"{YEAR}/qualifying.json",
-
-        "sprints":
-            f"{YEAR}/sprint.json"
+    data["metadata"]["latest_grand_prix"] = {
+        "meeting_key": latest_race["meeting_key"],
+        "meeting_name": meeting_name,
+        "race_date": latest_race.get("date_end"),
     }
 
-    for category, endpoint in jolpica_categories.items():
-
-        print(f"\nDownloading {category}...")
-
-        try:
-            records = jolpica(endpoint)
-
-            if category == "standings_drivers":
-                data["standings"]["drivers"] = records
-
-            elif category == "standings_constructors":
-                data["standings"]["constructors"] = records
-
-            elif category == "results":
-                data["results"] = records
-
-            elif category == "qualifying":
-                data["qualifying"] = records
-
-            elif category == "sprints":
-                data["sprints"] = records
-
-        except Exception as error:
-            message = f"{category}: {error}"
-            data["collection_errors"].append(message)
-            print("  Error:", message)
-
     # --------------------------------------------------------
-    # 4. OPENF1 SESSION DATA
+    # COLLECT EACH SESSION
     # --------------------------------------------------------
 
-    print("\n[4/6] Collecting session information...")
+    for index, session in enumerate(
+        gp_sessions,
+        start=1
+    ):
 
-    endpoint_mapping = {
-        "laps": "laps",
-        "stints": "stints",
-        "pitstops": "pit",
-        "weather": "weather",
-        "positions": "position",
-        "intervals": "intervals",
-        "starting_grid": "starting_grid",
-        "race_control": "race_control",
-        "team_radio": "team_radio",
-        "overtakes": "overtakes"
-    }
+        session_key = session.get("session_key")
 
-    for output_key, endpoint in endpoint_mapping.items():
+        if session_key is None:
+            continue
 
-        print(f"\nDownloading {output_key}...")
-
-        try:
-            data[output_key] = collect_openf1_endpoint(
-                endpoint,
-                sessions
-            )
-
-            print(
-                f"  Collected "
-                f"{len(data[output_key])} records."
-            )
-
-        except Exception as error:
-            message = f"{output_key}: {error}"
-            data["collection_errors"].append(message)
-            print("  Error:", message)
-
-    # --------------------------------------------------------
-    # 5. OPTIONAL TELEMETRY
-    # --------------------------------------------------------
-
-    print("\n[5/6] Checking telemetry settings...")
-
-    if TELEMETRY_DRIVER:
-
-        print(
-            f"Collecting telemetry for driver "
-            f"{TELEMETRY_DRIVER}..."
+        session_name = session.get(
+            "session_name",
+            "Unknown session"
         )
 
-        for session in sessions:
+        print("\n" + "-" * 50)
 
-            session_key = session.get("session_key")
+        print(
+            f"SESSION {index}/{len(gp_sessions)}: "
+            f"{session_name}"
+        )
 
-            if session_key is None:
-                continue
+        print(f"Session key: {session_key}")
 
-            # Telemetry is collected for one selected driver.
-            # This can still create a very large JSON file.
+        state = get_session_state(
+            data,
+            str(session_key)
+        )
 
-            car_records = openf1(
-                "car_data",
-                {
-                    "session_key": session_key,
-                    "driver_number": TELEMETRY_DRIVER
-                }
+        for output_category, api_endpoint in ENDPOINTS.items():
+
+            collect_endpoint(
+                data,
+                session,
+                output_category,
+                api_endpoint
             )
 
-            location_records = openf1(
-                "location",
-                {
-                    "session_key": session_key,
-                    "driver_number": TELEMETRY_DRIVER
-                }
-            )
+        collect_telemetry(data, session)
 
-            data["telemetry"].extend(car_records)
-            data["location"].extend(location_records)
-
-        print(
-            f"Telemetry records: "
-            f"{len(data['telemetry'])}"
+        # A session is complete only if all required
+        # non-telemetry endpoints succeeded.
+        state["complete"] = all(
+            state["endpoints"].get(category) is True
+            for category in ENDPOINTS
         )
 
-        print(
-            f"Location records: "
-            f"{len(data['location'])}"
-        )
+        state["last_checked"] = now().isoformat()
 
-    else:
-        print("Telemetry skipped.")
-        print(
-            "Set APEXF1_TELEMETRY_DRIVER "
-            "to collect one driver's data."
-        )
+        save_data(data)
 
     # --------------------------------------------------------
-    # 6. EXPORT EVERYTHING
+    # FINAL UPDATE
     # --------------------------------------------------------
 
-    print("\n[6/6] Exporting master JSON...")
+    update_derived_data(
+        data,
+        gp_sessions
+    )
 
     data["metadata"]["record_counts"] = {
-        "drivers": len(data["drivers"]),
-        "teams": len(data["teams"]),
-        "circuits": len(data["circuits"]),
-        "sessions": len(data["calendar"]),
-        "results": len(data["results"]),
-        "qualifying": len(data["qualifying"]),
-        "sprints": len(data["sprints"]),
-        "laps": len(data["laps"]),
-        "stints": len(data["stints"]),
-        "pitstops": len(data["pitstops"]),
-        "weather": len(data["weather"]),
-        "positions": len(data["positions"]),
-        "intervals": len(data["intervals"]),
-        "starting_grid": len(data["starting_grid"]),
-        "telemetry": len(data["telemetry"]),
-        "location": len(data["location"]),
-        "race_control": len(data["race_control"]),
-        "team_radio": len(data["team_radio"]),
-        "overtakes": len(data["overtakes"])
+        key: len(value)
+        for key, value in data.items()
+        if isinstance(value, list)
     }
 
-    with OUTPUT_FILE.open(
-        "w",
-        encoding="utf-8"
-    ) as file:
+    save_data(data)
 
-        json.dump(
-            data,
-            file,
-            indent=2,
-            ensure_ascii=False
-        )
-
-    file_size = OUTPUT_FILE.stat().st_size / (1024 * 1024)
-
-    print("\n" + "=" * 55)
-    print("             APEXF1 COLLECTION COMPLETE")
-    print("=" * 55)
-
-    print(f"Output: {OUTPUT_FILE}")
-    print(f"File size: {file_size:.2f} MB")
-    print(f"Sessions: {len(sessions)}")
-    print(
-        f"Collection errors: "
-        f"{len(data['collection_errors'])}"
+    complete_sessions = sum(
+        1
+        for state in data["collection_state"]["sessions"].values()
+        if state.get("complete")
     )
 
-    print("\nAll done!")
+    print("\n" + "=" * 55)
+    print("       APEXF1 DATA COLLECTION COMPLETE")
+    print("=" * 55)
+
+    print(f"Grand Prix: {meeting_name}")
+    print(f"Sessions processed: {len(gp_sessions)}")
+    print(f"Completed sessions in registry: {complete_sessions}")
+    print(f"Output: {OUTPUT_FILE}")
+
+    print("\nApexF1 v2.0 finished!")
 
 
 if __name__ == "__main__":
