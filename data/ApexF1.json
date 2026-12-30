@@ -400154,6 +400154,78 @@
       "category": "starting_grid",
       "message": "starting_grid failed for session 11436",
       "timestamp": "2026-12-30T13:28:41.744511+00:00"
+    },
+    {
+      "session_key": "11429",
+      "category": "intervals",
+      "message": "intervals failed for session 11429",
+      "timestamp": "2026-12-30T13:33:31.307739+00:00"
+    },
+    {
+      "session_key": "11429",
+      "category": "starting_grid",
+      "message": "starting_grid failed for session 11429",
+      "timestamp": "2026-12-30T13:33:36.361071+00:00"
+    },
+    {
+      "session_key": "11429",
+      "category": "overtakes",
+      "message": "overtakes failed for session 11429",
+      "timestamp": "2026-12-30T13:33:41.367152+00:00"
+    },
+    {
+      "session_key": "11430",
+      "category": "intervals",
+      "message": "intervals failed for session 11430",
+      "timestamp": "2026-12-30T13:33:46.731717+00:00"
+    },
+    {
+      "session_key": "11430",
+      "category": "starting_grid",
+      "message": "starting_grid failed for session 11430",
+      "timestamp": "2026-12-30T13:33:51.831248+00:00"
+    },
+    {
+      "session_key": "11430",
+      "category": "overtakes",
+      "message": "overtakes failed for session 11430",
+      "timestamp": "2026-12-30T13:33:56.796955+00:00"
+    },
+    {
+      "session_key": "11431",
+      "category": "intervals",
+      "message": "intervals failed for session 11431",
+      "timestamp": "2026-12-30T13:34:02.155909+00:00"
+    },
+    {
+      "session_key": "11431",
+      "category": "starting_grid",
+      "message": "starting_grid failed for session 11431",
+      "timestamp": "2026-12-30T13:34:07.231233+00:00"
+    },
+    {
+      "session_key": "11431",
+      "category": "overtakes",
+      "message": "overtakes failed for session 11431",
+      "timestamp": "2026-12-30T13:34:12.285087+00:00"
+    },
+    {
+      "session_key": "11432",
+      "category": "intervals",
+      "message": "intervals failed for session 11432",
+      "timestamp": "2026-12-30T13:34:17.640375+00:00"
+    },
+    {
+      "session_key": "11432",
+      "category": "overtakes",
+      "message": "overtakes failed for session 11432",
+      "timestamp": "2026-12-30T13:34:22.621329+00:00"
+    },
+    {
+      "session_key": "11436",
+      "category": "starting_grid",
+      "message": "starting_grid failed for session 11436",
+      "timestamp": "2026-12-30T13:34:27.859693+00:00"
     }
   ],
   "metadata": {
@@ -400169,7 +400241,7 @@
       "meeting_name": "Unknown Grand Prix",
       "race_date": "2026-12-06T15:00:00+00:00"
     },
-    "generated_at": "2026-12-30T13:28:42.175716+00:00",
+    "generated_at": "2026-12-30T13:34:28.397248+00:00",
     "record_counts": {
       "drivers": 110,
       "teams": 11,
@@ -400190,7 +400262,7 @@
       "race_control": 449,
       "team_radio": 69,
       "overtakes": 309,
-      "collection_errors": 336
+      "collection_errors": 348
     }
   },
   "collection_state": {
@@ -400208,7 +400280,7 @@
         },
         "complete": false,
         "last_updated": "2026-12-16T18:18:44.171953+00:00",
-        "last_checked": "2026-12-30T13:27:56.935880+00:00"
+        "last_checked": "2026-12-30T13:33:41.636592+00:00"
       },
       "11430": {
         "endpoints": {
@@ -400223,7 +400295,7 @@
         },
         "complete": false,
         "last_updated": "2026-12-16T18:19:05.362083+00:00",
-        "last_checked": "2026-12-30T13:28:12.141533+00:00"
+        "last_checked": "2026-12-30T13:33:57.181342+00:00"
       },
       "11431": {
         "endpoints": {
@@ -400238,7 +400310,7 @@
         },
         "complete": false,
         "last_updated": "2026-12-16T18:19:25.681768+00:00",
-        "last_checked": "2026-12-30T13:28:27.048392+00:00"
+        "last_checked": "2026-12-30T13:34:12.559254+00:00"
       },
       "11432": {
         "endpoints": {
@@ -400254,7 +400326,7 @@
         },
         "complete": false,
         "last_updated": "2026-12-16T18:20:13.273472+00:00",
-        "last_checked": "2026-12-30T13:28:37.001523+00:00"
+        "last_checked": "2026-12-30T13:34:22.889138+00:00"
       },
       "11436": {
         "endpoints": {
@@ -400271,7 +400343,7 @@
         },
         "complete": false,
         "last_updated": "2026-12-16T18:20:34.633516+00:00",
-        "last_checked": "2026-12-30T13:28:41.965184+00:00"
+        "last_checked": "2026-12-30T13:34:28.125319+00:00"
       }
     }
   }
